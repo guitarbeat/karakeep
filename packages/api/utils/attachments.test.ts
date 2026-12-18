@@ -98,9 +98,9 @@ describe("generic bookmark attachments", () => {
     const { authCtx } = await harness(ctx);
     await loadAllPlugins();
     const store = await PluginManager.getClient(PluginType.AssetStore);
-    const originalSave = store!.saveAssetFromFile.bind(store);
+    const originalSave = store!.saveAssetStream.bind(store);
     const save = vi
-      .spyOn(store!, "saveAssetFromFile")
+      .spyOn(store!, "saveAssetStream")
       .mockImplementationOnce(async (input) => {
         await originalSave(input);
         throw new Error("Storage write failed");
@@ -156,7 +156,7 @@ describe("generic bookmark attachments", () => {
     await loadAllPlugins();
     const store = (await PluginManager.getClient(PluginType.AssetStore))!;
     const save = vi
-      .spyOn(store, "saveAssetFromFile")
+      .spyOn(store, "saveAssetStream")
       .mockRejectedValueOnce(new Error("Original write error"));
     const remove = vi
       .spyOn(store, "deleteAsset")

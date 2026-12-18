@@ -1,18 +1,13 @@
-import * as fs from "fs";
-import * as os from "os";
-import * as path from "path";
 import { Readable } from "stream";
-import { pipeline } from "stream/promises";
-import { eq } from "drizzle-orm";
 import { fileTypeFromBlob, supportedMimeTypes } from "file-type";
 import { bodyLimit } from "hono/body-limit";
 
 import { assets, AssetTypes } from "@karakeep/db/schema";
 import {
-  deleteAsset,
   newAssetId,
   QuotaService,
-  saveAssetFromFile,
+  saveAssetStream,
+  silentDeleteAsset,
   StorageQuotaError,
   SUPPORTED_UPLOAD_ASSET_TYPES,
 } from "@karakeep/shared-server";
@@ -116,65 +111,49 @@ export async function uploadAsset(
     throw error;
   }
 
-  let tempFilePath: string | undefined;
+  const assetId = newAssetId();
+  // Stream the upload straight into the asset store, then record it in the
+  // DB. If the DB insert fails, remove the stored asset so nothing is orphaned.
+  try {
+    await saveAssetStream({
+      userId: user.id,
+      assetId,
+      stream: webStreamToNode(data.stream()),
+      size: data.size,
+      metadata: {
+        contentType,
+        fileName,
+        ...(downloadOnly ? { downloadOnly: true } : {}),
+      },
+      quotaApproved,
+    });
+  } catch (error) {
+    // Don't leave partially written bytes behind if the store failed.
+    await silentDeleteAsset(user.id, assetId);
+    throw error;
+  }
 
   try {
-    const assetId = newAssetId();
-    tempFilePath = path.join(os.tmpdir(), `karakeep-upload-${assetId}`);
-    await pipeline(
-      webStreamToNode(data.stream()),
-      fs.createWriteStream(tempFilePath),
-    );
-    const [assetDb] = await db
-      .insert(assets)
-      .values({
-        id: assetId,
-        // Generic uploads are restricted to user attachments.
-        // All uploads start without an attached bookmark.
-        assetType: downloadOnly ? AssetTypes.USER_UPLOADED : AssetTypes.UNKNOWN,
-        bookmarkId: null,
-        userId: user.id,
-        contentType,
-        size: data.size,
-        fileName,
-      })
-      .returning();
-
-    try {
-      await saveAssetFromFile({
-        userId: user.id,
-        assetId: assetDb.id,
-        assetPath: tempFilePath,
-        metadata: {
-          contentType,
-          fileName,
-          ...(downloadOnly ? { downloadOnly: true } : {}),
-        },
-        quotaApproved,
-      });
-    } catch (error) {
-      await db.delete(assets).where(eq(assets.id, assetDb.id));
-      await deleteAsset({ userId: user.id, assetId: assetDb.id }).catch(
-        () => ({}),
-      );
-      throw error;
-    }
-
-    return {
-      assetId: assetDb.id,
+    await db.insert(assets).values({
+      id: assetId,
+      // Generic uploads are restricted to user attachments.
+      // All uploads start without an attached bookmark.
+      assetType: downloadOnly ? AssetTypes.USER_UPLOADED : AssetTypes.UNKNOWN,
+      bookmarkId: null,
+      userId: user.id,
       contentType,
       size: data.size,
       fileName,
-    };
-  } finally {
-    if (
-      tempFilePath &&
-      (await fs.promises
-        .access(tempFilePath)
-        .then(() => true)
-        .catch(() => false))
-    ) {
-      await fs.promises.unlink(tempFilePath).catch(() => ({}));
-    }
+    });
+  } catch (error) {
+    await silentDeleteAsset(user.id, assetId);
+    throw error;
   }
+
+  return {
+    assetId,
+    contentType,
+    size: data.size,
+    fileName,
+  };
 }
