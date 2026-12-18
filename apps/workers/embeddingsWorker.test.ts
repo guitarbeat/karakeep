@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, it, test, vi } from "vitest";
 
 import type { ZEmbeddingsRequest } from "@karakeep/shared-server";
 import type { DequeuedJob } from "@karakeep/shared/queueing";
@@ -10,7 +10,12 @@ import { BookmarkTypes } from "@karakeep/shared/types/bookmarks";
 import { EmbeddingClientFactory } from "@karakeep/shared/inference";
 import { UncertainVectorWriteError } from "@karakeep/shared/vectorStore";
 
-import { runEmbed, runIndex } from "./workers/embeddingsWorker";
+import {
+  embeddingStatusUpdate,
+  isStaleEmbeddingText,
+  runEmbed,
+  runIndex,
+} from "./workers/embeddingsWorker";
 
 const mocks = await vi.hoisted(async () => {
   const { getInMemoryDB } = await import("@karakeep/db/drizzle");
@@ -115,6 +120,9 @@ async function readBookmark(bookmarkId: string) {
 describe("runIndex", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // Earlier tests leave a rejected implementation behind; clearAllMocks only
+    // drops call history.
+    mocks.embeddingsEnqueue.mockReset();
   });
 
   test("writes the vector and marks the embedding as successful", async () => {
@@ -148,7 +156,8 @@ describe("runIndex", () => {
     expect(addVectors).not.toHaveBeenCalled();
     const row = await readBookmark(bookmark.id);
     expect(row.embeddingIndexedGeneration).toBe(5);
-    // A skipped index must not claim the bookmark is indexed.
+    // A skipped index must not claim the bookmark is indexed, nor queue more
+    // work: a newer run owns the vector.
     expect(row.embeddingStatus).not.toBe("success");
     expect(mocks.embeddingsEnqueue).not.toHaveBeenCalled();
   });
@@ -268,6 +277,37 @@ describe("runIndex", () => {
     expect(row.embeddingIndexedGeneration).toBe(2);
     expect(row.embeddingNeedsRefresh).toBe(true);
     expect(row.embeddingStatus).not.toBe("success");
+  });
+
+  test("carries the text fingerprint into the write repair", async () => {
+    // The text can change while the repair waits out its delay, and an edit's
+    // own refresh does nothing when automatic indexing is off. Without the
+    // fingerprint the repair would store the old vector and report success.
+    const bookmark = await createBookmark();
+    const { client, addVectors } = buildVectorStore();
+    addVectors.mockRejectedValue(
+      new UncertainVectorWriteError("task may have completed"),
+    );
+
+    const request = buildIndexRequest(bookmark.id, {
+      generation: 2,
+      // sha256 of the text built for this bookmark: "Title: bookmark\n\nType: text".
+      textHash:
+        "f4c01c8e5dbed2c5815c9d9bb0fc4db9345b46ac1497fec874400f1acd2e7488",
+    });
+    await expect(
+      runIndex(client, buildJob(request, 3), request),
+    ).rejects.toThrow("task may have completed");
+
+    expect(mocks.embeddingsEnqueue).toHaveBeenCalledTimes(1);
+    expect(mocks.embeddingsEnqueue.mock.calls[0]![0]).toMatchObject({
+      type: "index",
+      bookmarkId: bookmark.id,
+      generation: 2,
+      textHash:
+        "f4c01c8e5dbed2c5815c9d9bb0fc4db9345b46ac1497fec874400f1acd2e7488",
+      repairAttempt: 1,
+    });
   });
 
   test("retries the same vector when a definite write fails out of attempts", async () => {
@@ -533,6 +573,73 @@ describe("runIndex", () => {
     expect(row.embeddingStatus).toBe("success");
   });
 
+  test("keeps the repair flag when a job without a generation writes", async () => {
+    // A job from an older version bypasses the generation ordering, so it can
+    // overwrite a newer vector without knowing it. It must not clear the flag
+    // that keeps the repair pending.
+    const bookmark = await createBookmark(5);
+    await db
+      .update(bookmarks)
+      .set({ embeddingNeedsRefresh: true })
+      .where(eq(bookmarks.id, bookmark.id));
+    const { client, addVectors } = buildVectorStore();
+
+    await runIndex(
+      client,
+      buildJob(buildIndexRequest(bookmark.id)),
+      buildIndexRequest(bookmark.id),
+    );
+
+    expect(addVectors).toHaveBeenCalledTimes(1);
+    const row = await readBookmark(bookmark.id);
+    expect(row.embeddingStatus).toBe("success");
+    expect(row.embeddingNeedsRefresh).toBe(true);
+
+    // The superseded run that needed the repair still enqueues it.
+    await runIndex(
+      client,
+      buildJob(buildIndexRequest(bookmark.id, { generation: 4 })),
+      buildIndexRequest(bookmark.id, { generation: 4 }),
+    );
+
+    expect(mocks.embeddingsEnqueue).toHaveBeenCalledTimes(1);
+    expect(mocks.embeddingsEnqueue.mock.calls[0]![0]).toMatchObject({
+      type: "embed",
+      bookmarkId: bookmark.id,
+      runTaggingOnComplete: false,
+      force: true,
+    });
+  });
+
+  test("refreshes instead of writing when the text changed before the repair runs", async () => {
+    const bookmark = await createBookmark();
+    await db
+      .update(bookmarks)
+      .set({ embeddingNeedsRefresh: true })
+      .where(eq(bookmarks.id, bookmark.id));
+    const { client, addVectors } = buildVectorStore();
+
+    const request = buildIndexRequest(bookmark.id, {
+      generation: 2,
+      repairAttempt: 1,
+      textHash: "the-hash-of-the-text-before-the-edit",
+    });
+    await runIndex(client, buildJob(request), request);
+
+    expect(addVectors).not.toHaveBeenCalled();
+    expect(mocks.embeddingsEnqueue).toHaveBeenCalledTimes(1);
+    expect(mocks.embeddingsEnqueue.mock.calls[0]![0]).toMatchObject({
+      type: "embed",
+      bookmarkId: bookmark.id,
+      runTaggingOnComplete: false,
+      force: true,
+      repairAttempt: 0,
+    });
+    const row = await readBookmark(bookmark.id);
+    expect(row.embeddingStatus).not.toBe("success");
+    expect(row.embeddingNeedsRefresh).toBe(true);
+  });
+
   test("skips indexing when the bookmark is already gone", async () => {
     const bookmark = await createBookmark();
     await db.delete(bookmarks).where(eq(bookmarks.id, bookmark.id));
@@ -620,5 +727,81 @@ describe("runEmbed", () => {
       repairAttempt: 2,
     });
     build.mockRestore();
+  });
+});
+
+const embedJob: ZEmbeddingsRequest = {
+  type: "embed",
+  bookmarkId: "bookmark-1",
+  runTaggingOnComplete: true,
+};
+
+const indexJob: ZEmbeddingsRequest = {
+  type: "index",
+  bookmarkId: "bookmark-1",
+  userId: "user-1",
+  embedding: [0.1, 0.2],
+};
+
+const deleteJob: ZEmbeddingsRequest = {
+  type: "delete",
+  bookmarkId: "bookmark-1",
+  userId: "user-1",
+};
+
+const deleteUserJob: ZEmbeddingsRequest = {
+  type: "delete_user",
+  userId: "user-1",
+};
+
+describe("embeddingStatusUpdate", () => {
+  it("never confirms an embedding on job completion", () => {
+    // Only the index run that persisted the vector marks it as successful, so
+    // a skipped index (stale text, deleted bookmark) cannot claim otherwise.
+    expect(embeddingStatusUpdate(embedJob, "success")).toBeNull();
+    expect(embeddingStatusUpdate(indexJob, "success")).toBeNull();
+  });
+
+  it("records failures only where the status is still pending", () => {
+    expect(embeddingStatusUpdate(embedJob, "failure")).toEqual({
+      value: "failure",
+      onlyWhenPending: true,
+    });
+    expect(embeddingStatusUpdate(indexJob, "failure")).toEqual({
+      value: "failure",
+      onlyWhenPending: true,
+    });
+  });
+
+  it("never touches the status of a delete job", () => {
+    for (const status of ["success", "failure"] as const) {
+      expect(embeddingStatusUpdate(deleteJob, status)).toBeNull();
+      expect(embeddingStatusUpdate(deleteUserJob, status)).toBeNull();
+    }
+  });
+});
+
+describe("isStaleEmbeddingText", () => {
+  it("writes jobs enqueued by an older version as before", () => {
+    expect(isStaleEmbeddingText("anything", undefined)).toBe(false);
+  });
+
+  it("accepts text that still matches the fingerprint", () => {
+    // sha256 of "Title: Hello".
+    const hash =
+      "41730adf9110f975a446adb425cadb74266084b323ba2fc9e5c12edc17c6f7e3";
+    expect(isStaleEmbeddingText("Title: Hello", hash)).toBe(false);
+  });
+
+  it("rejects text that changed after the embedding was generated", () => {
+    expect(isStaleEmbeddingText("Title: Edited", "not-the-hash")).toBe(true);
+  });
+
+  it("rejects a missing text", () => {
+    expect(isStaleEmbeddingText(null, "not-the-hash")).toBe(true);
+  });
+
+  it("is not stale without current text when there is no fingerprint", () => {
+    expect(isStaleEmbeddingText(null, undefined)).toBe(false);
   });
 });

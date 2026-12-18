@@ -86,7 +86,12 @@ import { withWorkerEventLog, withWorkerTracing } from "../workerTracing";
 import { getBookmarkDetails, updateAsset } from "../workerUtils";
 import { getGlobalBrowser } from "./utils/browser";
 import {
+  clearPendingEmbeddingStatus,
+  clearPendingSummarizationStatus,
+} from "./utils/embeddingStatus";
+import {
   redactUrlCredentials,
+  shouldEmbedAfterCrawl,
   shouldRetryCrawlStatusCode,
   truncateUrl,
 } from "./utils/crawlerUtils";
@@ -407,7 +412,11 @@ async function runCrawler(
       probeMetadataPromise,
     });
 
-    await enqueuePostCrawlJobs(ctx, job);
+    await enqueuePostCrawlJobs(ctx, job, {
+      statusCode: page.statusCode,
+      renderIsChallengePage: page.renderIsChallengePage,
+      contentProvidedByAdapter: page.contentProvidedByAdapter,
+    });
 
     // Do the archival as a separate last step as it has the potential for failure.
     // Skip archiving blocked/challenge pages so we don't store a bot wall (or
@@ -684,7 +693,14 @@ const crawlAndParseUrl = traced(
   async (
     ctx: CrawlContext,
     args: CrawlAndParseUrlArgs,
-  ): Promise<{ htmlContent: string; url: string; renderBlocked: boolean }> => {
+  ): Promise<{
+    htmlContent: string;
+    url: string;
+    statusCode: number | null;
+    renderIsChallengePage: boolean;
+    contentProvidedByAdapter: boolean;
+    renderBlocked: boolean;
+  }> => {
     const { userId, jobId, bookmarkId, abortSignal, runProxy, log } = ctx;
     const {
       oldAssets,
@@ -1071,6 +1087,9 @@ const crawlAndParseUrl = traced(
     return {
       htmlContent,
       url: browserUrl,
+      statusCode,
+      renderIsChallengePage,
+      contentProvidedByAdapter: contentProvidedByAdapter ?? false,
       renderBlocked,
     };
   },
@@ -1248,6 +1267,11 @@ const storeOfflineCopies = traced(
 async function enqueuePostCrawlJobs(
   ctx: CrawlContext,
   job: DequeuedJob<ZCrawlLinkRequest>,
+  page: {
+    statusCode: number | null;
+    renderIsChallengePage: boolean;
+    contentProvidedByAdapter: boolean;
+  },
 ): Promise<void> {
   const { bookmarkId, userId, url } = ctx;
   // Propagate priority to child jobs
@@ -1256,9 +1280,20 @@ async function enqueuePostCrawlJobs(
     groupId: userId,
   };
 
+  // Error pages and bot walls have no content of their own: embedding or
+  // summarising them would index noise and store a made-up summary. Content a
+  // site adapter supplied through its own API is real, so it is kept.
+  const hasEmbeddableContent = shouldEmbedAfterCrawl(
+    page.statusCode,
+    page.renderIsChallengePage,
+    page.contentProvidedByAdapter,
+  );
+
   // Enqueue openai job (if not set, assume it's true for backward compatibility)
   if (job.data.runInference !== false) {
-    if (serverConfig.embedding.enableAutoIndexing) {
+    const willEmbed =
+      serverConfig.embedding.enableAutoIndexing && hasEmbeddableContent;
+    if (willEmbed) {
       await EmbeddingsQueue.enqueue(
         {
           bookmarkId,
@@ -1268,6 +1303,9 @@ async function enqueuePostCrawlJobs(
         enqueueOpts,
       );
     } else {
+      // Tagging still runs so the bookmark is not left untagged, but it
+      // carries no vector.
+      await clearPendingEmbeddingStatus(bookmarkId);
       await OpenAIQueue.enqueue(
         {
           bookmarkId,
@@ -1276,13 +1314,17 @@ async function enqueuePostCrawlJobs(
         enqueueOpts,
       );
     }
-    await OpenAIQueue.enqueue(
-      {
-        bookmarkId,
-        type: "summarize",
-      },
-      enqueueOpts,
-    );
+    if (hasEmbeddableContent) {
+      await OpenAIQueue.enqueue(
+        {
+          bookmarkId,
+          type: "summarize",
+        },
+        enqueueOpts,
+      );
+    } else {
+      await clearPendingSummarizationStatus(bookmarkId);
+    }
   }
 
   // Update the search index
