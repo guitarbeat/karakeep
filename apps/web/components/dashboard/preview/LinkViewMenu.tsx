@@ -20,6 +20,7 @@ import { useReaderSettings } from "@/lib/readerSettings";
 import {
   BookOpen,
   Camera,
+  Captions,
   ChevronDown,
   ExpandIcon,
   ExternalLink,
@@ -35,6 +36,7 @@ import type {
   ZBookmark,
   ZBookmarkedLink,
 } from "@karakeep/shared/types/bookmarks";
+import { getYouTubeVideoId } from "@karakeep/shared/youtubeTranscript";
 import {
   usePreserveBookmarkVideo,
   usePreserveOfflineCopy,
@@ -149,6 +151,16 @@ export default function LinkViewMenu({
       shortLabel: t("preview.short_views.overview"),
       available: true,
     },
+    ...(getYouTubeVideoId(link.url)
+      ? [
+          {
+            id: "video_transcript",
+            icon: Captions,
+            label: t("preview.youtube_transcript.view"),
+            available: true,
+          },
+        ]
+      : []),
     {
       id: "cached",
       icon: BookOpen,

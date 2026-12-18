@@ -60,6 +60,9 @@ function createDeferredQueue<T>(name: string, options: QueueOptions): Queue<T> {
     async stats() {
       return (await ensureQueue()).stats();
     },
+    async clearFailedJobsForBookmark(bookmarkId: string) {
+      return (await ensureQueue()).clearFailedJobsForBookmark(bookmarkId);
+    },
     async cancelAllNonRunning() {
       const q = await ensureQueue();
       return q.cancelAllNonRunning?.() ?? 0;
@@ -377,6 +380,22 @@ export const VideoWorkerQueue = createDeferredQueue<ZVideoRequest>(
     keepFailedJobs: false,
   },
 );
+
+export const zYouTubeTranscriptRequestSchema = z.object({
+  bookmarkId: z.string(),
+  rateLimitRetry: z.number().int().min(0).max(3).optional(),
+});
+export type ZYouTubeTranscriptRequest = z.infer<
+  typeof zYouTubeTranscriptRequestSchema
+>;
+
+export const YouTubeTranscriptQueue =
+  createDeferredQueue<ZYouTubeTranscriptRequest>("youtube_transcript_queue", {
+    defaultJobArgs: {
+      numRetries: 0,
+    },
+    keepFailedJobs: true,
+  });
 
 // Feed Worker
 export const zFeedRequestSchema = z.object({

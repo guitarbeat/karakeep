@@ -999,6 +999,10 @@
           "title": "Video download jobs",
           "description": "Video extraction and download"
         },
+        "youtube_transcript": {
+          "title": "YouTube Transcript Jobs",
+          "description": "Fetching and saving YouTube transcripts"
+        },
         "webhook": {
           "title": "Webhook jobs",
           "description": "External webhook notifications"
@@ -1014,6 +1018,9 @@
       "available_actions": "Available actions",
       "status": {
         "title": "Understanding job states",
+        "running": {
+          "title": "Running"
+        },
         "queued": {
           "title": "Queued",
           "description": "Jobs waiting in line to be processed. They will start automatically when resources are available."
@@ -1031,6 +1038,10 @@
         "recrawl_pending_links_only": "Recrawl pending links",
         "recrawl_failed_links_only": "Recrawl failed links",
         "recrawl_all_links": "Recrawl all links",
+        "retry_missing_youtube_transcripts": "Retry missing or outdated YouTube transcripts (first 100)",
+        "continue_youtube_transcript_retry": "Continue YouTube transcript retry (next 100)",
+        "retry_youtube_transcripts_more": "Queued {{count}} transcript retries so far. Continue to scan the next 100 links.",
+        "retry_youtube_transcripts_queued": "Queued transcript retry for {{count}} YouTube links",
         "without_inference": "without inference",
         "regenerate_ai_tags_for_pending_bookmarks_only": "Regenerate AI tags for pending bookmarks",
         "regenerate_ai_tags_for_failed_bookmarks_only": "Regenerate AI tags for failed bookmarks",
@@ -1402,6 +1413,19 @@
     "open_on_host": "Open on {{host}}",
     "cached_content": "Cached content",
     "reader_view": "Reader view",
+    "youtube_transcript": {
+      "view": "Video & transcript",
+      "title": "Transcript",
+      "languages": "Transcript languages",
+      "player": "YouTube player",
+      "source": {
+        "manual": "Manual captions",
+        "automatic": "Automatic captions"
+      },
+      "player_unavailable": "The YouTube player could not be loaded.",
+      "empty_title": "No transcript available",
+      "empty_description": "No YouTube transcript was saved for this video. Enable transcript fetching and retry the bookmark crawl from Background Jobs."
+    },
     "page_overview": "Page overview",
     "try_reader_view": "Try reader view",
     "archived_page": "Saved page",

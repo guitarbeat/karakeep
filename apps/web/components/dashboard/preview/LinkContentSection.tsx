@@ -31,6 +31,7 @@ import LinkViewMenu from "./LinkViewMenu";
 import { readerColumnWidth } from "./readerColumn";
 import ReaderView from "./ReaderView";
 import SavedPageOverview from "./SavedPageOverview";
+import YoutubeTranscriptView from "./YoutubeTranscriptView";
 
 function CustomRendererErrorFallback({ error }: { error: Error }) {
   const { t } = useTranslation();
@@ -216,6 +217,8 @@ export default function LinkContentSection({
     content = <FullPageArchiveSection link={bookmark.content} />;
   } else if (section === "video") {
     content = <VideoSection link={bookmark.content} />;
+  } else if (section === "video_transcript") {
+    content = <YoutubeTranscriptView bookmark={bookmark} />;
   } else if (section === "pdf") {
     content = <PDFSection link={bookmark.content} />;
   } else if (section === "screenshot") {

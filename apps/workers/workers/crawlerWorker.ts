@@ -44,6 +44,7 @@ import {
   newAssetId,
   OpenAIQueue,
   QuotaService,
+  StorageQuotaError,
   readAsset,
   saveAsset,
   saveAssetFromFile,
@@ -52,6 +53,7 @@ import {
   SUPPORTED_UPLOAD_ASSET_TYPES,
   triggerSearchReindex,
   VideoWorkerQueue,
+  YouTubeTranscriptQueue,
   zCrawlLinkRequestSchema,
 } from "@karakeep/shared-server";
 import serverConfig from "@karakeep/shared/config";
@@ -108,6 +110,7 @@ import {
   applyChallengePageAssessment,
   unavailableReaderViewAssessment,
 } from "./utils/html/readerViewAssessment";
+import { isYouTubeUrl } from "./crawler/youtubeTranscript";
 
 const crawler: Crawler = serverConfig.sandbox.url
   ? remoteCrawler
@@ -183,6 +186,21 @@ export class CrawlerWorker {
                 crawlStatus: "success",
               })
               .where(eq(bookmarkLinks.id, bookmarkId));
+
+            // Enqueue transcript extraction only after the crawler has
+            // finished writing the bookmark's content. The transcript worker
+            // also checks crawlStatus to guard already queued retry jobs.
+            const { url, userId } = await getBookmarkDetails(bookmarkId);
+            if (serverConfig.crawler.youtubeTranscript && isYouTubeUrl(url)) {
+              await YouTubeTranscriptQueue.enqueue(
+                { bookmarkId },
+                {
+                  priority: job.priority,
+                  groupId: userId,
+                  idempotencyKey: `youtube-transcript:${bookmarkId}:crawl:${job.id}`,
+                },
+              );
+            }
           }
         },
         onError: async (job: DequeuedJobError<ZCrawlLinkRequest>) => {
@@ -929,7 +947,11 @@ const crawlAndParseUrl = traced(
           skipContentUpdate
             ? Promise.resolve({ result: "store_inline" as const })
             : deleteUnlessCommitted(
-                storeHtmlContent(ctx, readableContent?.content),
+                storeHtmlContent(
+                  readableContent?.content,
+                  ctx.userId,
+                  ctx.jobId,
+                ),
                 (html) => (html.result === "stored" ? html.assetId : undefined),
               ),
           meta.image && serverConfig.crawler.downloadBannerImage
@@ -1655,25 +1677,30 @@ export const archiveWebpage = traced(
   },
 );
 
-type StoreHtmlResult =
+export type StoreHtmlResult =
   | { result: "stored"; assetId: string; size: number }
   | { result: "store_inline" }
-  | { result: "not_stored" };
+  | {
+      result: "not_stored";
+      reason: "empty_content" | "quota_exceeded" | "quota_check_failed";
+    };
 
-const storeHtmlContent = traced(
+// Exported for the YouTube transcript worker, which rewrites the saved HTML.
+export const storeHtmlContent = traced(
   "storeHtmlContent",
   async (
-    ctx: CrawlContext,
     htmlContent: string | undefined,
+    userId: string,
+    jobId: string,
   ): Promise<StoreHtmlResult> => {
-    const { log } = ctx;
+    const log = crawlLogger(jobId);
     setSpanAttributes({
       "bookmark.content.size": htmlContent
         ? Buffer.byteLength(htmlContent, "utf8")
         : 0,
     });
     if (!htmlContent) {
-      return { result: "not_stored" };
+      return { result: "not_stored", reason: "empty_content" };
     }
 
     const contentSize = Buffer.byteLength(htmlContent, "utf8");
@@ -1686,15 +1713,31 @@ const storeHtmlContent = traced(
       return { result: "store_inline" };
     }
 
-    const assetId = await saveBufferAsset(
-      ctx,
-      "HTML content",
-      Buffer.from(htmlContent, "utf8"),
-      { contentType: ASSET_TYPES.TEXT_HTML, fileName: null },
+    const { data: quotaApproved, error: quotaError } = await tryCatch(
+      QuotaService.checkStorageQuota(db, userId, contentSize),
     );
-    if (!assetId) {
-      return { result: "not_stored" };
+    if (quotaError) {
+      log.warn(`Skipping HTML content storage: ${quotaError.message}`);
+      return {
+        result: "not_stored",
+        reason:
+          quotaError instanceof StorageQuotaError
+            ? "quota_exceeded"
+            : "quota_check_failed",
+      };
     }
+
+    const assetId = newAssetId();
+    await saveAsset({
+      userId,
+      assetId,
+      metadata: { contentType: ASSET_TYPES.TEXT_HTML, fileName: null },
+      asset: Buffer.from(htmlContent, "utf8"),
+      quotaApproved,
+    });
+    log.info(
+      `Stored the HTML content as assetId: ${assetId} (${contentSize} bytes)`,
+    );
     return { result: "stored", assetId, size: contentSize };
   },
 );
