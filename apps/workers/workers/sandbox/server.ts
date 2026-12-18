@@ -200,9 +200,16 @@ function sendFile(
 }
 
 /** The temporary file at filePath, which is deleted once it's been read. */
-function tempFile(filePath: string, contentType: string): FileResult {
+function tempFile(
+  filePath: string,
+  contentType: string,
+  cleanup?: () => Promise<unknown>,
+): FileResult {
   const body = createReadStream(filePath);
-  body.once("close", () => void tryCatch(fs.unlink(filePath)));
+  body.once(
+    "close",
+    () => void (cleanup ? cleanup() : tryCatch(fs.unlink(filePath))),
+  );
   return { contentType, body };
 }
 
@@ -343,18 +350,31 @@ export function buildSandboxRoutes(token: string) {
     })
     .post("/archive-page", (c) =>
       file(c, zArchivePageRequestSchema, async (request, ctx) => {
-        const assetPath = path.join(os.tmpdir(), newAssetId());
-        const res = await localCrawler.archivePage(
-          ctx,
-          request.html,
-          request.url,
-          assetPath,
+        // Monolith can leave its media cache behind when interrupted, so keep
+        // its output (and, via TMPDIR, its cache) in a directory of its own.
+        const tempDir = await fs.mkdtemp(
+          path.join(os.tmpdir(), "karakeep-monolith-"),
         );
+        const assetPath = path.join(tempDir, newAssetId());
+        const cleanup = () =>
+          tryCatch(fs.rm(tempDir, { recursive: true, force: true }));
+        let res;
+        try {
+          res = await localCrawler.archivePage(
+            ctx,
+            request.html,
+            request.url,
+            assetPath,
+          );
+        } catch (e) {
+          await cleanup();
+          throw e;
+        }
         if (res.failed) {
-          await tryCatch(fs.unlink(assetPath));
+          await cleanup();
           throw new Error(res.shortMessage);
         }
-        return tempFile(assetPath, "text/html");
+        return tempFile(assetPath, "text/html", cleanup);
       }),
     )
     .post("/download-video", async (c) => {

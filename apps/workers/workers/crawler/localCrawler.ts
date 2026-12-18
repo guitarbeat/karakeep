@@ -5,6 +5,7 @@
 // SANDBOX_REMOTE_URL is set, and a remote sandbox (sandbox/server.ts) uses it
 // to serve other workers.
 
+import * as path from "node:path";
 import { execa } from "execa";
 import { fetchWithProxy, matchesNoProxy, validateUrl } from "../../network";
 // patchright is a drop-in Playwright fork that drives Chrome without enabling
@@ -177,6 +178,9 @@ async function archivePage(
     // caller can handle them and clean up the temp file.
     reject: false,
     ...subprocessEnv({
+      // Keep Monolith's media cache next to its output, inside the caller's
+      // temporary directory, so the caller can remove all of it afterwards.
+      TMPDIR: path.dirname(assetPath),
       https_proxy: runProxy.httpsProxy,
       http_proxy: runProxy.httpProxy,
       no_proxy: runProxy.noProxy?.join(","),
