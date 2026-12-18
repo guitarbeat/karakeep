@@ -16,6 +16,7 @@ import {
 } from "../workers/utils/html/parseHtmlSubprocessIpc";
 import type { ReaderViewAssessment } from "../workers/utils/html/readerViewAssessment";
 import { getSiteAdapters, isSiteWallUrl } from "../workers/utils/html/sites";
+import { stashInlineImages } from "../workers/utils/html/inlineImages";
 
 // Redirect all log output to stderr so it doesn't interfere with the JSON protocol on stdout.
 logger.clear();
@@ -43,12 +44,19 @@ async function main() {
     buildMetascraperParser(siteAdapters),
   ]);
   const { replacementCount, replacedBytes } = preprocessed;
-  const htmlContent = isWallPage ? "" : preprocessed.htmlContent;
+  const sourceHtml = isWallPage ? "" : preprocessed.htmlContent;
   if (replacementCount > 0) {
     logger.info(
       `[Crawler][${jobId}] Replaced ${replacementCount} embedded audio/video data URIs (${replacedBytes} bytes) before parsing.`,
     );
   }
+  const inlineImages = stashInlineImages(sourceHtml);
+  if (inlineImages.count > 0) {
+    logger.info(
+      `[Crawler][${jobId}] Set aside ${inlineImages.count} inline images (${inlineImages.bytes} bytes) while parsing.`,
+    );
+  }
+  const { htmlContent } = inlineImages;
 
   logger.info(
     `[Crawler][${jobId}] Will attempt to extract metadata from page ...`,
@@ -151,8 +159,9 @@ async function main() {
     readerViewAssessment,
   });
 
-  // Write the result as JSON to stdout
-  process.stdout.write(JSON.stringify(output));
+  // Write the result as JSON to stdout, with the inline images put back into
+  // the readable content (and wherever else a placeholder ended up).
+  process.stdout.write(inlineImages.restore(JSON.stringify(output)));
 }
 
 main().catch(async (err: unknown) => {
