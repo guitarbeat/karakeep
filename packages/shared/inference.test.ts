@@ -397,3 +397,105 @@ describe("OllamaInferenceClient abort handling", () => {
     expect(ollamaMocks.abort).not.toHaveBeenCalled();
   });
 });
+
+describe("OpenAIInferenceClient reasoning tags", () => {
+  beforeEach(() => {
+    capturedBodies.length = 0;
+    nextResponse = defaultResponse;
+  });
+
+  it("strips a complete think block from a text response", async () => {
+    const client = new OpenAIInferenceClient(makeConfig("plain"));
+    nextResponse = completionWith(
+      {
+        content:
+          "<think>Let me extract the key points first.</think>\n\nReal summary.",
+      },
+      "stop",
+    );
+
+    const result = await client.inferFromText("summarize this text", {
+      schema: null,
+    });
+
+    expect(result.response).toBe("Real summary.");
+  });
+
+  it("strips the preamble when the provider only emits a closing tag", async () => {
+    const client = new OpenAIInferenceClient(makeConfig("plain"));
+    nextResponse = completionWith(
+      {
+        content:
+          "Let me extract the key points first.</think>\n\nReal summary.",
+      },
+      "stop",
+    );
+
+    const result = await client.inferFromText("summarize this text", {
+      schema: null,
+    });
+
+    expect(result.response).toBe("Real summary.");
+  });
+
+  it("strips a complete think block from an image response", async () => {
+    const client = new OpenAIInferenceClient(makeConfig("plain"));
+    nextResponse = completionWith(
+      {
+        content: "<thinking>This looks like a cat.</thinking>A cat on a sofa.",
+      },
+      "stop",
+    );
+
+    const result = await client.inferFromImage(
+      "describe this image",
+      "image/png",
+      "BASE64",
+      { schema: null },
+    );
+
+    expect(result.response).toBe("A cat on a sofa.");
+  });
+
+  it("leaves a response without reasoning tags untouched", async () => {
+    const client = new OpenAIInferenceClient(makeConfig("plain"));
+    nextResponse = completionWith(
+      { content: "Real summary. It mentions <thinks> in passing." },
+      "stop",
+    );
+
+    const result = await client.inferFromText("summarize this text", {
+      schema: null,
+    });
+
+    expect(result.response).toBe(
+      "Real summary. It mentions <thinks> in passing.",
+    );
+  });
+
+  it("leaves a json response untouched", async () => {
+    const client = new OpenAIInferenceClient(makeConfig("json"));
+    nextResponse = completionWith(
+      { content: '{"tags":["cooking","recipes"]}' },
+      "stop",
+    );
+
+    const result = await client.inferFromText("infer tags as json", {
+      schema: tagSchema,
+    });
+
+    expect(result.response).toBe('{"tags":["cooking","recipes"]}');
+  });
+
+  it("throws when the response is nothing but reasoning", async () => {
+    const client = new OpenAIInferenceClient(makeConfig("plain"));
+    nextResponse = completionWith(
+      { content: "<think>I have no idea what to say.</think>" },
+      "stop",
+    );
+
+    await expect(
+      client.inferFromText("summarize this text", { schema: null }),
+    ).rejects.toThrow("Got no message content from OpenAI");
+  });
+});
