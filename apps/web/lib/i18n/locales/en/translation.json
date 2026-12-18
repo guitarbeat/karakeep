@@ -733,10 +733,13 @@
         "remove_from_list": "Remove from list",
         "download_full_page_archive": "Save a full page copy",
         "favourite_bookmark": "Favourite bookmark",
-        "archive_bookmark": "Archive bookmark"
+        "archive_bookmark": "Archive bookmark",
+        "skip_ai_tagging": "Skip AI Tagging"
       },
+      "skip_ai_tagging_requires_event": "Skip AI Tagging requires the Before AI tagging event. Change the event or remove this action before saving.",
       "events_types": {
         "bookmark_added": "A bookmark is added",
+        "before_ai_tagging": "Before AI tagging",
         "tag_added": "This tag is added to a bookmark",
         "tag_removed": "This tag is removed from a bookmark",
         "added_to_list": "A bookmark is added to this list",

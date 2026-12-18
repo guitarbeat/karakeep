@@ -33,7 +33,10 @@ import { Bookmark } from "@karakeep/trpc/models/bookmarks";
 import { WebhooksService } from "@karakeep/trpc/models/webhooks.service";
 
 import { getBookmarkDomain } from "../../network";
-import { buildImpersonatingTRPCClient } from "../../trpc";
+import {
+  buildImpersonatingAuthedContext,
+  buildImpersonatingTRPCClient,
+} from "../../trpc";
 
 /**
  * The maximum length of the relevant tag names to avoid bloating the inference context.
@@ -655,6 +658,25 @@ export async function runTagging(
       `[inference][${jobId}] Skipping tagging job for bookmark with id "${bookmarkId}" because user has disabled auto-tagging.`,
     );
     return;
+  }
+
+  // Evaluate synchronously: the rule queue can run after the inference queue.
+  if (
+    await RuleEngine.matchesAnyRule(bookmark.userId, [
+      { type: "beforeAiTagging" },
+    ])
+  ) {
+    const ctx = await buildImpersonatingAuthedContext(bookmark.userId);
+    const ruleEngine = await RuleEngine.forBookmark(ctx, bookmarkId);
+    if (ruleEngine) {
+      await ruleEngine.onEvent({ type: "beforeAiTagging" });
+      if (ruleEngine.shouldSkipAiTagging) {
+        logger.info(
+          `[inference][${jobId}] Skipping AI tagging for bookmark "${bookmarkId}" because a rule matched.`,
+        );
+        return;
+      }
+    }
   }
 
   // Resolve curated tag names if configured
